@@ -1,15 +1,22 @@
 package ir.familydatamanager
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import ir.familydatamanager.data.DeviceQuota
 import ir.familydatamanager.data.QuotaRepository
 import ir.familydatamanager.network.HomeWifiReader
@@ -21,10 +28,7 @@ class MainActivity : ComponentActivity() {
         val repository = QuotaRepository(applicationContext)
         setContent {
             MaterialTheme {
-                FamilyManagerScreen(
-                    repository = repository,
-                    wifiReader = HomeWifiReader(applicationContext)
-                )
+                FamilyManagerScreen(repository, HomeWifiReader(applicationContext))
             }
         }
     }
@@ -32,24 +36,42 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FamilyManagerScreen(
-    repository: QuotaRepository,
-    wifiReader: HomeWifiReader
-) {
+private fun FamilyManagerScreen(repository: QuotaRepository, wifiReader: HomeWifiReader) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf(listOf<DeviceQuota>()) }
     var homeSsid by remember { mutableStateOf("") }
-    var currentSsid by remember { mutableStateOf("برای خواندن شبکه، مجوز لازم است") }
+    var currentSsid by remember { mutableStateOf("برای بررسی شبکه، دکمه را بزنید") }
     var newName by remember { mutableStateOf("") }
     var newLimitMb by remember { mutableStateOf("500") }
 
-    LaunchedEffect(Unit) {
-        repository.devices.collect { devices = it }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        currentSsid = if (results.values.all { it }) wifiReader.readSsid()
+        else "مجوز لازم داده نشد؛ مجوز مکان و دستگاه‌های نزدیک را فعال کنید"
     }
 
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("Family Data Manager") }) }
-    ) { padding ->
+    fun checkWifiAndRead() {
+        val required = buildList {
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            }
+        }
+        val missing = required.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) currentSsid = wifiReader.readSsid()
+        else {
+            currentSsid = "در حال درخواست مجوز..."
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(Unit) { repository.devices.collect { devices = it } }
+
+    Scaffold(topBar = { TopAppBar(title = { Text("Family Data Manager") }) }) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -63,19 +85,15 @@ private fun FamilyManagerScreen(
             }
             item {
                 OutlinedTextField(
-                    value = homeSsid,
-                    onValueChange = { homeSsid = it },
-                    label = { Text("SSID وای‌فای منزل") },
-                    modifier = Modifier.fillMaxWidth(),
+                    value = homeSsid, onValueChange = { homeSsid = it },
+                    label = { Text("SSID وای‌فای منزل") }, modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
                 Button(
                     onClick = { scope.launch { repository.setHomeSsid(homeSsid.trim()) } },
                     enabled = homeSsid.isNotBlank()
                 ) { Text("ذخیره SSID") }
-                OutlinedButton(onClick = { currentSsid = wifiReader.readSsid() }) {
-                    Text("بررسی وای‌فای فعلی")
-                }
+                OutlinedButton(onClick = { checkWifiAndRead() }) { Text("بررسی وای‌فای فعلی") }
                 Text("شبکه فعلی: $currentSsid")
             }
             item {
@@ -112,8 +130,7 @@ private fun FamilyManagerScreen(
                 Card {
                     Column(Modifier.fillMaxWidth().padding(12.dp)) {
                         Text(device.name, style = MaterialTheme.typography.titleMedium)
-                        val limitMb = device.dailyLimitBytes / (1024L * 1024L)
-                        Text("سهمیه: $limitMb MB")
+                        Text("سهمیه: ${device.dailyLimitBytes / (1024L * 1024L)} MB")
                         Text("مصرف ثبت‌شده: ${device.usedBytes / (1024L * 1024L)} MB")
                         Text(if (device.usedBytes >= device.dailyLimitBytes) "سهمیه تمام شده" else "در محدوده سهمیه")
                         TextButton(onClick = {
